@@ -11,6 +11,9 @@ import {
   Transcript,
 } from '../models/index.js';
 import { env } from '../config/env.js';
+import { prepareAudio, transcribeWithElevenLabs } from '../services/ai/elevenlabs.js';
+import { reservePilotQuota } from '../services/ai/pilotQuota.js';
+import { analyzePilot, alignPilotCoverage } from '../services/ai/pilotAnalysis.js';
 import { transcribeWithDeepgram } from '../services/ai/deepgram.js';
 import { createAiProvider } from '../services/ai/index.js';
 import { loadReferenceScript } from '../controllers/referenceController.js';
@@ -47,10 +50,28 @@ export async function runSessionProcessing(sessionId) {
     const requiredPoints = points.map((point) => point.text);
     const referenceScript = await loadReferenceScript();
 
+    const pilot = env.pilot.enabled;
+    const useElevenLabs = env.transcriptionProvider === 'elevenlabs';
+    if (pilot && (!env.ai.apiKey || !env.elevenlabs.apiKey)) {
+      throw new AppError('Pilot AI API keys are not configured. Contact your administrator. Your recording is preserved.', 503);
+    }
     const provider = createAiProvider();
     let transcript = pasted;
+    // Reprocessing a saved ElevenLabs transcript should not re-charge transcription.
+    if (useElevenLabs && audio) transcript = await Transcript.findOne({
+      session: session._id, audioFile: audio._id, provider: 'elevenlabs', isPlaceholder: false, text: { $ne: '' },
+    });
+    const prepared = useElevenLabs && !transcript && audio ? await prepareAudio(audio.storagePath) : null;
+    if (pilot) await reservePilotQuota({ audioSeconds: prepared?.seconds || 0, analyses: 1 });
+    if (prepared) {
+      audio.durationSeconds = prepared.seconds;
+      await audio.save();
+      session.durationSeconds = prepared.seconds;
+    }
     if (!transcript) {
-      const transcriptResult = env.deepgram.apiKey
+      const transcriptResult = useElevenLabs
+        ? await transcribeWithElevenLabs({ pcm: prepared.pcm, language: session.language })
+        : (env.transcriptionProvider === 'deepgram' || (env.transcriptionProvider === 'auto' && env.deepgram.apiKey))
         ? await transcribeWithDeepgram({
             filePath: audio.storagePath,
             mimeType: audio.mimeType,
@@ -86,7 +107,7 @@ export async function runSessionProcessing(sessionId) {
       parentName: session.parentName,
     };
     const timedTurns = Array.isArray(transcript.segments) ? transcript.segments.map((item) => ({ ...item.toObject?.() ?? item })) : [];
-    const speakers = typeof provider.identifySpeakers === 'function'
+    const speakers = !pilot && typeof provider.identifySpeakers === 'function'
       ? await provider.identifySpeakers({ transcript: transcript.text, context: speakerContext })
       : [];
     if (speakers.length) {
@@ -104,20 +125,30 @@ export async function runSessionProcessing(sessionId) {
       ? speakers.map((turn) => `${turn.speaker}: ${turn.text}`).join('\n\n')
       : transcript.text;
 
-    const analysisResult = alignCoverage(
-      await provider.analyze({
-        transcript: labelled,
-        language: session.language,
-        context: {
-          ...speakerContext,
-          ...(session.voiceRegistration ? { voiceRegistration: true } : {}),
-          sessionLanguage: session.language,
-          requiredPoints,
-          ...(referenceScript ? { referenceScript } : {}),
-        },
-      }),
+    const analysisContext = {
+      ...speakerContext,
+      ...(session.voiceRegistration ? { voiceRegistration: true } : {}),
+      sessionLanguage: session.language,
       requiredPoints,
-    );
+      ...(referenceScript ? { referenceScript } : {}),
+    };
+    let analysisResult;
+    if (pilot) {
+      const turns = timedTurns.map(turn => ({ speakerId: turn.speakerId || turn.speaker, text: turn.text, startMs: turn.startMs, endMs: turn.endMs }));
+      analysisResult = alignPilotCoverage(await analyzePilot({
+        transcript: transcript.text, language: session.language, context: analysisContext, turns,
+      }), requiredPoints, transcript.text);
+      if (turns.length) {
+        transcript.segments = timedTurns.map(turn => ({
+          ...turn, speaker: analysisResult.speakerRoles?.[turn.speakerId || turn.speaker] || turn.speakerId || turn.speaker || 'unknown',
+        }));
+        await transcript.save();
+      }
+    } else {
+      analysisResult = alignCoverage(await provider.analyze({
+        transcript: labelled, language: session.language, context: analysisContext,
+      }), requiredPoints);
+    }
 
     if (session.voiceRegistration && session.registrationStatus !== 'confirmed') {
       const extracted = !transcript.isPlaceholder && !analysisResult.isPlaceholder
@@ -190,9 +221,12 @@ export async function runSessionProcessing(sessionId) {
     session.endedAt = session.endedAt || new Date();
     await session.save();
   } catch (error) {
-    console.error('Session processing failed:', error.message);
+    const message = env.pilot.enabled && !(error instanceof AppError)
+      ? 'AI processing could not finish. Your recording is preserved. Contact your administrator or reprocess later.'
+      : String(error.message || 'Processing failed').slice(0, 300);
+    console.error('Session processing failed:', message);
     session.status = 'failed';
-    session.processingError = String(error.message || 'Processing failed').slice(0, 300);
+    session.processingError = message;
     await session.save();
   }
 }

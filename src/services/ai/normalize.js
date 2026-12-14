@@ -93,6 +93,7 @@ export function normalizeAnalysis(input, fallbackLanguage = 'mixed') {
     missedPoints: pairList(src.missedPoints, 'lossReason'),
     businessLoss: String(src.businessLoss || '').trim(),
     speakers: speakerTurns(src.speakers),
+    speakerRoles: Object.fromEntries(Object.entries(src.speakerRoles && typeof src.speakerRoles === 'object' ? src.speakerRoles : {}).filter(([key, value]) => /^speaker_\d+$/.test(key) && SPEAKERS.has(value))),
     registration: src.registration && typeof src.registration === 'object' ? src.registration : null,
   };
 }

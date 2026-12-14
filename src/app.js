@@ -3,7 +3,9 @@ import cors from 'cors';
 import helmet from 'helmet';
 import mongoose from 'mongoose';
 import { aiConfigured, env } from './config/env.js';
-import { attachCounsellor, authenticate } from './middleware/auth.js';
+import { attachCounsellor, authenticate, requireAdmin } from './middleware/auth.js';
+import { pilotUsageStatus } from './services/ai/pilotQuota.js';
+import { asyncHandler } from './utils/asyncHandler.js';
 import { errorHandler, notFound } from './middleware/errorHandler.js';
 import {
   admissionRouter,
@@ -45,6 +47,7 @@ export function createApp() {
   app.use('/api/auth', publicAuthRouter);
   app.use('/api', authenticate, attachCounsellor);
   app.use('/api/auth', privateAuthRouter);
+  app.get('/api/pilot-usage', requireAdmin, asyncHandler(async (_req,res) => res.json({ data: await pilotUsageStatus() })));
   app.use('/api/users', userRouter);
   app.use('/api/counsellors', counsellorRouter);
   app.use('/api/students', studentRouter);

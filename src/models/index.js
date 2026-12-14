@@ -151,6 +151,7 @@ const audioSchema = new mongoose.Schema(
 const segmentSchema = new mongoose.Schema(
   {
     speaker: { type: String, default: 'unknown' },
+    speakerId: { type: String, default: '' },
     startMs: { type: Number, default: 0 },
     endMs: { type: Number, default: 0 },
     text: { type: String, default: '' },
