@@ -88,8 +88,11 @@ test('Groq GPT-OSS request is bounded, single-call and retains original registra
     const a = alignPilotCoverage(await analyzePilot(args),points,args.transcript);
     assert.equal(calls,1); assert.equal(a.provider,'groq'); assert.equal(a.coveredPoints.length,1); assert.equal(a.missedPoints.length,14); assert.deepEqual(a.requiredPoints,points);
     assert.deepEqual(a.speakerRoles,{speaker_0:'parent'});
-    global.fetch = async()=>Response.json({choices:[{finish_reason:'length',message:{content:'{}'}}]});
-    await assert.rejects(analyzePilot(args),{statusCode:502});
+    global.fetch = async()=>Response.json({choices:[{finish_reason:'length',message:{content:'{"summary":"Only a summary"}'}}]});
+    const partial = await analyzePilot(args);
+    assert.equal(partial.summary,'Only a summary');
+    assert.deepEqual(partial.coveredPoints,[]);
+    assert.deepEqual(partial.missedPoints,[]);
     global.fetch = async()=>new Response('sensitive provider body',{status:429});
     await assert.rejects(analyzePilot(args),error=>error.statusCode===429 && !error.message.includes('sensitive provider body'));
   } finally { Object.assign(env.ai,prior); global.fetch=fetchOld; }

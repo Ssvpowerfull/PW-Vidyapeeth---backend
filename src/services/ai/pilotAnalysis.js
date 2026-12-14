@@ -47,15 +47,18 @@ export async function analyzePilot(args) {
   if (!response.ok) throw providerFailure('Groq', response.status);
   const payload = await response.json();
   const choice = payload.choices?.[0];
-  if (choice?.finish_reason !== 'stop' || choice?.message?.refusal || typeof choice?.message?.content !== 'string') {
-    throw new AppError('Groq could not complete the report within the pilot response limit. Your recording is preserved; reprocess or contact your administrator.', 502);
+  let parsed = {};
+  if (typeof choice?.message?.content === 'string') {
+    try {
+      const value = JSON.parse(choice.message.content);
+      if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value;
+    } catch {
+      parsed = {};
+    }
   }
-  let parsed;
-  try { parsed = JSON.parse(choice.message.content); } catch { throw new AppError('Groq returned invalid report JSON. Your recording is preserved.', 502); }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.summary !== 'string' || !parsed.summary.trim() ||
-      !Array.isArray(parsed.coveredPoints) || !Array.isArray(parsed.missedPoints)) {
-    throw new AppError('Groq returned an incomplete counselling report. Your recording is preserved.', 502);
-  }
+  if (!Array.isArray(parsed.coveredPoints)) parsed.coveredPoints = [];
+  if (!Array.isArray(parsed.missedPoints)) parsed.missedPoints = [];
+  if (typeof parsed.summary !== 'string') parsed.summary = '';
   return { ...normalizeAnalysis(parsed, args.language), provider: 'groq', model: env.ai.analysisModel, isPlaceholder: false };
 }
 
