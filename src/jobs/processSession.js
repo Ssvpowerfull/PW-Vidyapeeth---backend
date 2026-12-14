@@ -70,7 +70,15 @@ export async function runSessionProcessing(sessionId) {
     }
     if (!transcript) {
       const transcriptResult = useElevenLabs
-        ? await transcribeWithElevenLabs({ pcm: prepared.pcm, language: session.language })
+        ? await transcribeWithElevenLabs({
+            pcm: prepared.pcm,
+            language: session.language,
+            source: {
+              bytes: await fs.promises.readFile(audio.storagePath),
+              name: audio.originalName || 'recording.mp3',
+              type: audio.mimeType || 'application/octet-stream',
+            },
+          })
         : (env.transcriptionProvider === 'deepgram' || (env.transcriptionProvider === 'auto' && env.deepgram.apiKey))
         ? await transcribeWithDeepgram({
             filePath: audio.storagePath,

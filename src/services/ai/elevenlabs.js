@@ -123,7 +123,7 @@ async function postAudio(url, headers, fields, file, name) {
   throw error;
 }
 
-async function requestScribe(wav, model, language) {
+async function requestScribe(bytes, name, type, model, language) {
   const fields = {
     file_format: 'other',
     model_id: model,
@@ -136,7 +136,7 @@ async function requestScribe(wav, model, language) {
     'https://api.elevenlabs.io/v1/speech-to-text',
     { 'xi-api-key': env.elevenlabs.apiKey },
     fields,
-    { name: 'counselling.wav', type: 'audio/wav', bytes: wav },
+    { name, type, bytes },
     'ElevenLabs',
   );
   const result = normalizeScribe(payload, language);
@@ -144,14 +144,14 @@ async function requestScribe(wav, model, language) {
   return result;
 }
 
-async function transcribeWithGroq(wav, language) {
+async function transcribeWithGroq(file, language) {
   const fields = { model: 'whisper-large-v3-turbo', response_format: 'verbose_json' };
   if (language === 'te' || language === 'en') fields.language = language;
   const payload = await postAudio(
     `${env.ai.baseUrl}/audio/transcriptions`,
     { Authorization: `Bearer ${env.ai.apiKey}` },
     fields,
-    { name: 'counselling.wav', type: 'audio/wav', bytes: wav },
+    file,
     'Groq',
   );
   const text = String(payload.text || '').trim();
@@ -175,24 +175,38 @@ async function transcribeWithGroq(wav, language) {
   };
 }
 
-export async function transcribeWithElevenLabs({ pcm, language = 'mixed' }) {
+export async function transcribeWithElevenLabs({ pcm, language = 'mixed', source }) {
   if (!env.elevenlabs.apiKey) throw new AppError('ElevenLabs API key is not configured. Contact your administrator.', 503);
   const wav = wavFromPcm(pcm);
-  try {
-    return await requestScribe(wav, env.elevenlabs.model, language);
-  } catch (error) {
-    if (error.providerCode === 'unsupported_model' && env.elevenlabs.model !== 'scribe_v2') {
-      try {
-        return await requestScribe(wav, 'scribe_v2', language);
-      } catch (retryError) {
-        error = retryError;
+  const files = [];
+  if (source?.bytes?.length) files.push(source);
+  files.push({ name: 'counselling.wav', type: 'audio/wav', bytes: wav });
+  let lastError;
+  for (const file of files) {
+    try {
+      return await requestScribe(file.bytes, file.name, file.type, env.elevenlabs.model, language);
+    } catch (error) {
+      lastError = error;
+      if (error.statusCode === 429) throw error;
+      if (error.providerCode === 'unsupported_model' && env.elevenlabs.model !== 'scribe_v2') {
+        try {
+          return await requestScribe(file.bytes, file.name, file.type, 'scribe_v2', language);
+        } catch (retryError) {
+          lastError = retryError;
+          if (retryError.statusCode === 429) throw retryError;
+        }
       }
     }
-    // A valid key can still reject Scribe. Groq is already configured for analysis,
-    // so use it to produce the transcript instead of leaving the recording failed.
-    if (env.ai.provider === 'groq' && env.ai.apiKey && error.statusCode !== 429) {
-      return transcribeWithGroq(wav, language);
-    }
-    throw error;
   }
+  if (env.ai.provider === 'groq' && env.ai.apiKey && lastError?.statusCode !== 429) {
+    try {
+      return await transcribeWithGroq(files[0], language);
+    } catch (groqError) {
+      throw new AppError(
+        `Transcription failed. ElevenLabs ${lastError?.providerCode || lastError?.statusCode}; Groq ${groqError.providerCode || groqError.statusCode}. Your recording is preserved.`,
+        502,
+      );
+    }
+  }
+  throw lastError;
 }
