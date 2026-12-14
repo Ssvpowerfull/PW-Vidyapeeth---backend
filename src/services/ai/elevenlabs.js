@@ -175,12 +175,12 @@ async function transcribeWithGroq(file, language) {
   };
 }
 
-export async function transcribeWithElevenLabs({ pcm, language = 'mixed', source }) {
+export async function transcribeWithElevenLabs({ pcm, language = 'mixed', source, allowFallback = true }) {
   if (!env.elevenlabs.apiKey) throw new AppError('ElevenLabs API key is not configured. Contact your administrator.', 503);
-  const wav = wavFromPcm(pcm);
   const files = [];
   if (source?.bytes?.length) files.push(source);
-  files.push({ name: 'counselling.wav', type: 'audio/wav', bytes: wav });
+  if (pcm) files.push({ name: 'counselling.wav', type: 'audio/wav', bytes: wavFromPcm(pcm) });
+  if (!files.length) throw new AppError('Recording file is missing', 400);
   let lastError;
   for (const file of files) {
     try {
@@ -198,7 +198,7 @@ export async function transcribeWithElevenLabs({ pcm, language = 'mixed', source
       }
     }
   }
-  if (env.ai.provider === 'groq' && env.ai.apiKey && lastError?.statusCode !== 429) {
+  if (allowFallback && env.ai.provider === 'groq' && env.ai.apiKey && lastError?.statusCode !== 429) {
     try {
       return await transcribeWithGroq(files[0], language);
     } catch (groqError) {

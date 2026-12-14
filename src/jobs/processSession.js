@@ -24,6 +24,25 @@ import { loadReferenceScript } from '../controllers/referenceController.js';
  */
 const running = new Set();
 
+async function transcribeOriginalFirst(audio, language) {
+  const source = {
+    bytes: await fs.promises.readFile(audio.storagePath),
+    name: audio.originalName || 'recording.mp3',
+    type: audio.mimeType || 'application/octet-stream',
+  };
+  try {
+    return await transcribeWithElevenLabs({ language, source, allowFallback: false });
+  } catch (error) {
+    if (error.statusCode === 429) throw error;
+    const prepared = await prepareAudio(audio.storagePath);
+    if (prepared.seconds) {
+      audio.durationSeconds = prepared.seconds;
+      await audio.save();
+    }
+    return transcribeWithElevenLabs({ pcm: prepared.pcm, language });
+  }
+}
+
 export function enqueueSessionProcessing(sessionId) {
   const key = String(sessionId);
   if (running.has(key)) return;
@@ -61,24 +80,10 @@ export async function runSessionProcessing(sessionId) {
     if (useElevenLabs && audio) transcript = await Transcript.findOne({
       session: session._id, audioFile: audio._id, provider: 'elevenlabs', isPlaceholder: false, text: { $ne: '' },
     });
-    const prepared = useElevenLabs && !transcript && audio ? await prepareAudio(audio.storagePath) : null;
-    if (pilot) await reservePilotQuota({ audioSeconds: prepared?.seconds || 0, analyses: 1 });
-    if (prepared) {
-      audio.durationSeconds = prepared.seconds;
-      await audio.save();
-      session.durationSeconds = prepared.seconds;
-    }
+    if (pilot) await reservePilotQuota({ audioSeconds: transcript ? 0 : (audio?.durationSeconds || 0), analyses: 1 });
     if (!transcript) {
       const transcriptResult = useElevenLabs
-        ? await transcribeWithElevenLabs({
-            pcm: prepared.pcm,
-            language: session.language,
-            source: {
-              bytes: await fs.promises.readFile(audio.storagePath),
-              name: audio.originalName || 'recording.mp3',
-              type: audio.mimeType || 'application/octet-stream',
-            },
-          })
+        ? await transcribeOriginalFirst(audio, session.language)
         : (env.transcriptionProvider === 'deepgram' || (env.transcriptionProvider === 'auto' && env.deepgram.apiKey))
         ? await transcribeWithDeepgram({
             filePath: audio.storagePath,
