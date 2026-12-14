@@ -85,28 +85,100 @@ export function wavFromPcm(pcm) {
   return Buffer.concat([header, samples]);
 }
 
-export async function transcribeWithElevenLabs({ pcm, language = 'mixed' }) {
-  if (!env.elevenlabs.apiKey) throw new AppError('ElevenLabs API key is not configured. Contact your administrator.', 503);
-  const wav = wavFromPcm(pcm);
+function audioBlob(wav) {
+  return new Blob([new Uint8Array(wav.buffer, wav.byteOffset, wav.byteLength)], { type: 'audio/wav' });
+}
+
+function safeProblem(payload) {
+  const detail = payload?.detail;
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return '';
+  return String(detail.code || detail.status || '').slice(0, 80);
+}
+
+async function postForm(url, headers, form) {
+  const response = await fetch(url, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(180000) });
+  if (response.ok) return response.json();
+  const payload = await response.json().catch(() => null);
+  const code = safeProblem(payload);
+  const exhausted = ['quota_exceeded', 'insufficient_credits'].includes(code) || response.status === 402;
+  const error = providerFailure('ElevenLabs', exhausted ? 429 : response.status);
+  error.providerCode = code;
+  throw error;
+}
+
+async function requestScribe(wav, model, language) {
   const form = new FormData();
-  form.append('file', new Blob([new Uint8Array(wav.buffer, wav.byteOffset, wav.byteLength)], { type: 'audio/wav' }), 'counselling.wav');
+  form.append('file', audioBlob(wav), 'counselling.wav');
   form.append('file_format', 'other');
-  form.append('model_id', env.elevenlabs.model);
+  form.append('model_id', model);
   form.append('diarize', 'true');
   form.append('timestamps_granularity', 'word');
   form.append('tag_audio_events', 'false');
   if (language === 'te' || language === 'en') form.append('language_code', language === 'te' ? 'tel' : 'eng');
-  // Mixed: let Scribe detect the language, preserving the original speech.
-  const response = await fetch('https://api.elevenlabs.io/v1/speech-to-text', {
-    method: 'POST', headers: { 'xi-api-key': env.elevenlabs.apiKey },
-    body: form, signal: AbortSignal.timeout(180000),
+  const payload = await postForm('https://api.elevenlabs.io/v1/speech-to-text', { 'xi-api-key': env.elevenlabs.apiKey }, form);
+  const result = normalizeScribe(payload, language);
+  result.model = model;
+  return result;
+}
+
+async function transcribeWithGroq(wav, language) {
+  const form = new FormData();
+  form.append('file', audioBlob(wav), 'counselling.wav');
+  form.append('model', 'whisper-large-v3');
+  form.append('response_format', 'verbose_json');
+  if (language === 'te' || language === 'en') form.append('language', language);
+  const response = await fetch(`${env.ai.baseUrl}/audio/transcriptions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.ai.apiKey}` },
+    body: form,
+    signal: AbortSignal.timeout(180000),
   });
   if (!response.ok) {
-    // ElevenLabs can signal exhausted credits with HTTP 401 and a structured status.
-    // Inspect only the status; never log the response body.
-    const detail = await response.json().catch(() => null);
-    const exhausted = ['quota_exceeded', 'insufficient_credits'].includes(detail?.detail?.status);
-    throw providerFailure('ElevenLabs', exhausted ? 429 : response.status);
+    const payload = await response.json().catch(() => null);
+    const code = safeProblem(payload) || safeProblem({ detail: payload?.error });
+    const exhausted = response.status === 429 || response.status === 402 || code === 'rate_limit_exceeded';
+    throw providerFailure('Groq', exhausted ? 429 : response.status);
   }
-  return normalizeScribe(await response.json(), language);
+  const payload = await response.json();
+  const text = String(payload.text || '').trim();
+  if (!text) throw new AppError('Groq did not detect speech in the recording', 422);
+  const segments = (Array.isArray(payload.segments) ? payload.segments : []).map((item) => ({
+    speaker: 'unknown',
+    startMs: Math.max(0, Math.round(Number(item.start || 0) * 1000)),
+    endMs: Math.max(0, Math.round(Number(item.end || 0) * 1000)),
+    text: String(item.text || '').trim(),
+    language: language === 'te' || language === 'en' ? language : 'mixed',
+  })).filter((item) => item.text);
+  return {
+    text,
+    language: language === 'te' || language === 'en' ? language : 'mixed',
+    detectedLanguage: String(payload.language || ''),
+    segments,
+    provider: 'groq',
+    model: 'whisper-large-v3',
+    isPlaceholder: false,
+    placeholderMessage: '',
+  };
+}
+
+export async function transcribeWithElevenLabs({ pcm, language = 'mixed' }) {
+  if (!env.elevenlabs.apiKey) throw new AppError('ElevenLabs API key is not configured. Contact your administrator.', 503);
+  const wav = wavFromPcm(pcm);
+  try {
+    return await requestScribe(wav, env.elevenlabs.model, language);
+  } catch (error) {
+    if (error.providerCode === 'unsupported_model' && env.elevenlabs.model !== 'scribe_v2') {
+      try {
+        return await requestScribe(wav, 'scribe_v2', language);
+      } catch (retryError) {
+        error = retryError;
+      }
+    }
+    // A valid key can still reject Scribe. Groq is already configured for analysis,
+    // so use it to produce the transcript instead of leaving the recording failed.
+    if (env.ai.provider === 'groq' && env.ai.apiKey && error.statusCode !== 429) {
+      return transcribeWithGroq(wav, language);
+    }
+    throw error;
+  }
 }
