@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { env } from '../../config/env.js';
@@ -85,61 +86,74 @@ export function wavFromPcm(pcm) {
   return Buffer.concat([header, samples]);
 }
 
-function audioBlob(wav) {
-  return new Blob([new Uint8Array(wav.buffer, wav.byteOffset, wav.byteLength)], { type: 'audio/wav' });
+// Node's FormData/Blob upload is rejected by ElevenLabs (400) and Groq (403)
+// even when the same file and key succeed from a normal multipart client.
+export function multipartAudio(fields, file) {
+  const boundary = '----PwBoundary' + crypto.randomBytes(8).toString('hex');
+  const parts = [];
+  for (const [name, value] of Object.entries(fields)) {
+    parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`));
+  }
+  parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${file.name}"\r\nContent-Type: ${file.type}\r\n\r\n`));
+  parts.push(Buffer.from(file.bytes));
+  parts.push(Buffer.from(`\r\n--${boundary}--\r\n`));
+  return { body: Buffer.concat(parts), contentType: `multipart/form-data; boundary=${boundary}` };
 }
 
 function safeProblem(payload) {
-  const detail = payload?.detail;
-  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return '';
-  return String(detail.code || detail.status || '').slice(0, 80);
+  const detail = payload?.detail && typeof payload.detail === 'object' && !Array.isArray(payload.detail) ? payload.detail : payload?.error;
+  if (!detail || typeof detail !== 'object') return '';
+  return String(detail.code || detail.status || detail.type || '').slice(0, 80);
 }
 
-async function postForm(url, headers, form) {
-  const response = await fetch(url, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(180000) });
+async function postAudio(url, headers, fields, file, name) {
+  const payload = multipartAudio(fields, file);
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': payload.contentType },
+    body: payload.body,
+    signal: AbortSignal.timeout(180000),
+  });
   if (response.ok) return response.json();
-  const payload = await response.json().catch(() => null);
-  const code = safeProblem(payload);
-  const exhausted = ['quota_exceeded', 'insufficient_credits'].includes(code) || response.status === 402;
-  const error = providerFailure('ElevenLabs', exhausted ? 429 : response.status);
+  const problem = await response.json().catch(() => null);
+  const code = safeProblem(problem);
+  const exhausted = ['quota_exceeded', 'insufficient_credits', 'rate_limit_exceeded'].includes(code) || response.status === 402 || response.status === 429;
+  const error = providerFailure(name, exhausted ? 429 : response.status);
   error.providerCode = code;
   throw error;
 }
 
 async function requestScribe(wav, model, language) {
-  const form = new FormData();
-  form.append('file', audioBlob(wav), 'counselling.wav');
-  form.append('file_format', 'other');
-  form.append('model_id', model);
-  form.append('diarize', 'true');
-  form.append('timestamps_granularity', 'word');
-  form.append('tag_audio_events', 'false');
-  if (language === 'te' || language === 'en') form.append('language_code', language === 'te' ? 'tel' : 'eng');
-  const payload = await postForm('https://api.elevenlabs.io/v1/speech-to-text', { 'xi-api-key': env.elevenlabs.apiKey }, form);
+  const fields = {
+    file_format: 'other',
+    model_id: model,
+    diarize: 'true',
+    timestamps_granularity: 'word',
+    tag_audio_events: 'false',
+  };
+  if (language === 'te' || language === 'en') fields.language_code = language === 'te' ? 'tel' : 'eng';
+  const payload = await postAudio(
+    'https://api.elevenlabs.io/v1/speech-to-text',
+    { 'xi-api-key': env.elevenlabs.apiKey },
+    fields,
+    { name: 'counselling.wav', type: 'audio/wav', bytes: wav },
+    'ElevenLabs',
+  );
   const result = normalizeScribe(payload, language);
   result.model = model;
   return result;
 }
 
 async function transcribeWithGroq(wav, language) {
-  const form = new FormData();
-  form.append('file', audioBlob(wav), 'counselling.wav');
-  form.append('model', 'whisper-large-v3');
-  form.append('response_format', 'verbose_json');
-  if (language === 'te' || language === 'en') form.append('language', language);
-  const response = await fetch(`${env.ai.baseUrl}/audio/transcriptions`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${env.ai.apiKey}` },
-    body: form,
-    signal: AbortSignal.timeout(180000),
-  });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    const code = safeProblem(payload) || safeProblem({ detail: payload?.error });
-    const exhausted = response.status === 429 || response.status === 402 || code === 'rate_limit_exceeded';
-    throw providerFailure('Groq', exhausted ? 429 : response.status);
-  }
-  const payload = await response.json();
+  const fields = { model: 'whisper-large-v3-turbo', response_format: 'verbose_json' };
+  if (language === 'te' || language === 'en') fields.language = language;
+  const payload = await postAudio(
+    `${env.ai.baseUrl}/audio/transcriptions`,
+    { Authorization: `Bearer ${env.ai.apiKey}` },
+    fields,
+    { name: 'counselling.wav', type: 'audio/wav', bytes: wav },
+    'Groq',
+  );
   const text = String(payload.text || '').trim();
   if (!text) throw new AppError('Groq did not detect speech in the recording', 422);
   const segments = (Array.isArray(payload.segments) ? payload.segments : []).map((item) => ({
@@ -155,7 +169,7 @@ async function transcribeWithGroq(wav, language) {
     detectedLanguage: String(payload.language || ''),
     segments,
     provider: 'groq',
-    model: 'whisper-large-v3',
+    model: 'whisper-large-v3-turbo',
     isPlaceholder: false,
     placeholderMessage: '',
   };

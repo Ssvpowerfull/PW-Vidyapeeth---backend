@@ -40,7 +40,7 @@ export function createApp() {
         db,
         aiConfigured: aiConfigured(),
         service: 'pw-vidyapeeth-api',
-        transcription: 'wav',
+        transcription: 'multipart',
       },
     });
   });

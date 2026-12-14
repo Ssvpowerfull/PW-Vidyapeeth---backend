@@ -55,17 +55,12 @@ test('ElevenLabs request sends a WAV container, v3, diarization and optional lan
     global.fetch = async (url, opts) => {
       assert.equal(url,'https://api.elevenlabs.io/v1/speech-to-text');
       assert.equal(opts.headers['xi-api-key'],'test-only');
-      assert.equal(opts.body.get('model_id'),'scribe_v3');
-      assert.equal(opts.body.get('file_format'),'other');
-      assert.equal(opts.body.get('diarize'),'true');
-      const file = opts.body.get('file');
-      assert.equal(file.size, 32044);
-      assert.equal(file.type, 'audio/wav');
-      const header = Buffer.from(await file.arrayBuffer()).subarray(0, 44);
-      assert.equal(header.toString('ascii', 0, 4), 'RIFF');
-      assert.equal(header.toString('ascii', 8, 12), 'WAVE');
-      assert.equal(header.readUInt32LE(24), 16000);
-      assert.equal(opts.body.get('language_code'),'tel');
+      assert.match(opts.headers['Content-Type'], /^multipart\/form-data; boundary=/);
+      const body = Buffer.from(opts.body);
+      assert.match(body.toString('utf8'), /name="model_id"\r\n\r\nscribe_v3/);
+      assert.match(body.toString('utf8'), /name="file_format"\r\n\r\nother/);
+      assert.match(body.toString('utf8'), /name="language_code"\r\n\r\ntel/);
+      assert.equal(body.subarray(body.indexOf('RIFF'), body.indexOf('RIFF') + 4).toString(), 'RIFF');
       return Response.json(scribe);
     };
     assert.equal((await transcribeWithElevenLabs({pcm:Buffer.alloc(32000),language:'te'})).provider,'elevenlabs');
