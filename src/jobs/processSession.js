@@ -10,7 +10,7 @@ import {
   FollowUp,
   Transcript,
 } from '../models/index.js';
-import { env } from '../config/env.js';
+import { env, aiConfigured } from '../config/env.js';
 import { prepareAudio, transcribeWithElevenLabs } from '../services/ai/elevenlabs.js';
 import { reservePilotQuota } from '../services/ai/pilotQuota.js';
 import { analyzePilot, alignPilotCoverage } from '../services/ai/pilotAnalysis.js';
@@ -52,10 +52,10 @@ export async function runSessionProcessing(sessionId) {
 
     const pilot = env.pilot.enabled;
     const useElevenLabs = env.transcriptionProvider === 'elevenlabs';
-    if (pilot && (!env.ai.apiKey || !env.elevenlabs.apiKey)) {
+    if (pilot && !aiConfigured()) {
       throw new AppError('Pilot AI API keys are not configured. Contact your administrator. Your recording is preserved.', 503);
     }
-    const provider = createAiProvider();
+    const provider = pilot ? null : createAiProvider();
     let transcript = pasted;
     // Reprocessing a saved ElevenLabs transcript should not re-charge transcription.
     if (useElevenLabs && audio) transcript = await Transcript.findOne({

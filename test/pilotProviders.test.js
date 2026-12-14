@@ -65,25 +65,25 @@ test('ElevenLabs request sends PCM, v3, diarization and optional language withou
     await assert.rejects(transcribeWithElevenLabs({pcm:Buffer.alloc(32000)}),{statusCode:429});
   } finally { Object.assign(env.elevenlabs,prior); global.fetch=fetchOld; }
 });
-test('Luna request is bounded, single-call and retains original registration and 15 guidelines context', async () => {
+test('Groq GPT-OSS request is bounded, single-call and retains original registration and 15 guidelines context', async () => {
   const prior = {...env.ai}; const fetchOld = global.fetch;
-  env.ai.apiKey='test-only'; env.ai.analysisModel='gpt-6-luna';
+  env.ai.apiKey='test-only'; env.ai.provider='groq'; env.ai.analysisModel='openai/gpt-oss-120b';
   const points=Array.from({length:15},(_,i)=>'Point '+(i+1));
   const args={transcript:'My name is Sai. We have classes.',language:'mixed',context:{voiceRegistration:true,requiredPoints:points}};
   try {
     const req = makePilotAnalysisRequest(args);
-    assert.equal(req.model,'gpt-6-luna'); assert.equal(req.store,false);
+    assert.equal(req.model,'openai/gpt-oss-120b'); assert.equal(req.reasoning_effort,'low'); assert.equal(req.include_reasoning,false); assert.equal('store' in req,false);
     assert.deepEqual(JSON.parse(req.messages[1].content).context.requiredPoints,points);
     assert.match(req.messages[0].content,/registration/i);
     assert.throws(()=>makePilotAnalysisRequest({...args,transcript:'x'.repeat(env.pilot.maxInputBytes)}),{statusCode:422});
     let calls=0;
     global.fetch = async(url, opts)=>{
-      calls++; assert.equal(url,'https://api.openai.com/v1/chat/completions');
-      const body=JSON.parse(opts.body); assert.equal(body.model,'gpt-6-luna'); assert.equal(body.max_completion_tokens,env.pilot.maxOutputTokens);
+      calls++; assert.equal(url,'https://api.groq.com/openai/v1/chat/completions');
+      const body=JSON.parse(opts.body); assert.equal(body.model,'openai/gpt-oss-120b'); assert.equal(opts.headers.Authorization,'Bearer test-only'); assert.equal(body.max_completion_tokens,env.pilot.maxOutputTokens);
       return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({summary:'Demo',coveredPoints:[{point:'Point 1',evidence:'We have classes.'},{point:'Point 2',evidence:'Invented statement'}],missedPoints:[],speakerRoles:{speaker_0:'parent',speaker_1:'invalid'}})}}]});
     };
     const a = alignPilotCoverage(await analyzePilot(args),points,args.transcript);
-    assert.equal(calls,1); assert.equal(a.coveredPoints.length,1); assert.equal(a.missedPoints.length,14); assert.deepEqual(a.requiredPoints,points);
+    assert.equal(calls,1); assert.equal(a.provider,'groq'); assert.equal(a.coveredPoints.length,1); assert.equal(a.missedPoints.length,14); assert.deepEqual(a.requiredPoints,points);
     assert.deepEqual(a.speakerRoles,{speaker_0:'parent'});
     global.fetch = async()=>Response.json({choices:[{finish_reason:'length',message:{content:'{}'}}]});
     await assert.rejects(analyzePilot(args),{statusCode:502});
@@ -92,9 +92,9 @@ test('Luna request is bounded, single-call and retains original registration and
   } finally { Object.assign(env.ai,prior); global.fetch=fetchOld; }
 });
 test('provider errors preserve recordings and distinguish quota versus credentials',()=>{
-  assert.equal(providerFailure('OpenAI',429).statusCode,429);
+  assert.equal(providerFailure('Groq',429).statusCode,429);
   assert.equal(providerFailure('ElevenLabs',401).statusCode,502);
-  assert.match(providerFailure('OpenAI',500).message,/recording is preserved/i);
+  assert.match(providerFailure('Groq',500).message,/recording is preserved/i);
 });
 
 test('quota rejects before provider access and admin status reflects reservation', async () => {
@@ -120,4 +120,25 @@ test('quota rejects before provider access and admin status reflects reservation
     assert.equal((await pilotUsageStatus(now)).audioLimitReached,true);
     await assert.rejects(reservePilotQuota({audioSeconds:0,analyses:0},new Date('2027-01-15T00:00:00Z')),{statusCode:429});
   } finally { Object.assign(env.pilot,prior); Object.assign(PilotUsage,methods); }
+});
+
+test('Groq env honors only matching credentials and ignores old model/base settings; stub remains inert', async()=>{
+  const { spawnSync } = await import('node:child_process');
+  const check = (overrides) => {
+    const childEnv = {...process.env};
+    for (const name of Object.keys(childEnv)) if (/^(AI_|PILOT_|TRANSCRIPTION_PROVIDER|GROQ_|ELEVENLABS_|ANTHROPIC_|OPENAI_|DEEPGRAM_)/.test(name)) delete childEnv[name];
+    Object.assign(childEnv,{MONGODB_URI:'mongodb://localhost:27017/test',JWT_SECRET:'test-only-not-production-secret',AI_PROVIDER:'groq',GROQ_API_KEY:'groq-test-key',ELEVENLABS_API_KEY:'eleven-test-key',GROQ_MODEL:'openai/gpt-oss-120b',AI_API_KEY:'legacy-key',AI_ANALYSIS_MODEL:'old-model',AI_API_BASE_URL:'https://example.invalid',...overrides});
+    const r=spawnSync(process.execPath,['--input-type=module','-e',`import {env,aiConfigured,assertRuntimeConfig} from './src/config/env.js'; let valid=true; try { assertRuntimeConfig() } catch {valid=false}; console.log(JSON.stringify({provider:env.ai.provider,keyIsGroq:env.ai.apiKey==='groq-test-key',url:env.ai.baseUrl,model:env.ai.analysisModel,transcription:env.transcriptionProvider,pilot:env.pilot.enabled,configured:aiConfigured(),valid}))`],{env:childEnv,encoding:'utf8'});
+    assert.equal(r.status,0,r.stderr);
+    return JSON.parse(r.stdout.trim().split('\n').at(-1));
+  };
+  const groq=check({});
+  assert.deepEqual(groq,{provider:'groq',keyIsGroq:true,url:'https://api.groq.com/openai/v1',model:'openai/gpt-oss-120b',transcription:'elevenlabs',pilot:true,configured:true,valid:true});
+  assert.equal(check({GROQ_API_KEY:''}).configured,false);
+  assert.equal(check({ELEVENLABS_API_KEY:''}).configured,false);
+  assert.equal(check({GROQ_MODEL:'wrong-model'}).valid,false);
+  assert.equal(check({PILOT_ENABLED:'false'}).valid,false);
+  assert.equal(check({TRANSCRIPTION_PROVIDER:'deepgram'}).valid,false);
+  const stub=check({AI_PROVIDER:'stub'});
+  assert.equal(stub.configured,false); assert.equal(stub.pilot,false); assert.equal(stub.valid,true);
 });
