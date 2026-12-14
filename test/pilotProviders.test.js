@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { env } from '../src/config/env.js';
-import { prepareAudio, normalizeScribe, transcribeWithElevenLabs } from '../src/services/ai/elevenlabs.js';
+import { prepareAudio, normalizeScribe, transcribeWithElevenLabs, wavFromPcm } from '../src/services/ai/elevenlabs.js';
 import { makePilotAnalysisRequest, analyzePilot, alignPilotCoverage } from '../src/services/ai/pilotAnalysis.js';
 import { providerFailure } from '../src/services/ai/providerErrors.js';
 
@@ -46,17 +46,25 @@ test('Scribe maintains Telugu text, speaker IDs, timings and mixed language', ()
   assert.deepEqual(r.segments.map(x=>[x.speakerId,x.startMs,x.endMs,x.text]), [['speaker_0',0,500,'నమస్తే'],['speaker_1',600,1000,'Sai']]);
   assert.throws(()=>normalizeScribe({text:''}),{statusCode:422});
 });
-test('ElevenLabs request sends PCM, v3, diarization and optional language without legacy keys', async () => {
+test('ElevenLabs request sends a WAV container, v3, diarization and optional language without legacy keys', async () => {
   const prior = {...env.elevenlabs}; const fetchOld = global.fetch;
   env.elevenlabs.apiKey='test-only'; env.elevenlabs.model='scribe_v3';
+  assert.throws(() => wavFromPcm(Buffer.alloc(0)), { statusCode: 422 });
+  assert.throws(() => wavFromPcm(Buffer.alloc(1)), { statusCode: 422 });
   try {
     global.fetch = async (url, opts) => {
       assert.equal(url,'https://api.elevenlabs.io/v1/speech-to-text');
       assert.equal(opts.headers['xi-api-key'],'test-only');
       assert.equal(opts.body.get('model_id'),'scribe_v3');
-      assert.equal(opts.body.get('file_format'),'pcm_s16le_16');
+      assert.equal(opts.body.get('file_format'),'other');
       assert.equal(opts.body.get('diarize'),'true');
-      assert.equal(opts.body.get('file').size,32000);
+      const file = opts.body.get('file');
+      assert.equal(file.size, 32044);
+      assert.equal(file.type, 'audio/wav');
+      const header = Buffer.from(await file.arrayBuffer()).subarray(0, 44);
+      assert.equal(header.toString('ascii', 0, 4), 'RIFF');
+      assert.equal(header.toString('ascii', 8, 12), 'WAVE');
+      assert.equal(header.readUInt32LE(24), 16000);
       assert.equal(opts.body.get('language_code'),'tel');
       return Response.json(scribe);
     };

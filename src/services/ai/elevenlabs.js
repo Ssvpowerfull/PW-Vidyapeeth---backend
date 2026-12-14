@@ -61,11 +61,36 @@ export function normalizeScribe(payload, language = 'mixed') {
     provider: 'elevenlabs', model: env.elevenlabs.model, isPlaceholder: false, placeholderMessage: '' };
 }
 
+// ElevenLabs rejects headerless PCM (`pcm_s16le_16` + a .pcm part) with HTTP 400
+// even when the key and model are valid. A normal WAV container is accepted.
+export function wavFromPcm(pcm) {
+  const samples = Buffer.from(pcm);
+  if (!samples.length || samples.length % 2 !== 0) {
+    throw new AppError('The recording could not be decoded. Upload a valid audio file and try again.', 422);
+  }
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + samples.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(16000, 24);
+  header.writeUInt32LE(32000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(samples.length, 40);
+  return Buffer.concat([header, samples]);
+}
+
 export async function transcribeWithElevenLabs({ pcm, language = 'mixed' }) {
   if (!env.elevenlabs.apiKey) throw new AppError('ElevenLabs API key is not configured. Contact your administrator.', 503);
+  const wav = wavFromPcm(pcm);
   const form = new FormData();
-  form.append('file', new Blob([pcm], { type: 'application/octet-stream' }), 'counselling.pcm');
-  form.append('file_format', 'pcm_s16le_16');
+  form.append('file', new Blob([new Uint8Array(wav.buffer, wav.byteOffset, wav.byteLength)], { type: 'audio/wav' }), 'counselling.wav');
+  form.append('file_format', 'other');
   form.append('model_id', env.elevenlabs.model);
   form.append('diarize', 'true');
   form.append('timestamps_granularity', 'word');
