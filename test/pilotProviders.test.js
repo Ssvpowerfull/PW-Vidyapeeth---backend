@@ -97,6 +97,16 @@ test('Groq GPT-OSS request is bounded, single-call and retains original registra
     await assert.rejects(analyzePilot(args),error=>error.statusCode===429 && !error.message.includes('sensitive provider body'));
   } finally { Object.assign(env.ai,prior); global.fetch=fetchOld; }
 });
+test('Telugu or English speech covers an English point only when the quote was spoken',()=>{
+  const points=['Explain the course fee structure and payment schedule.','Explain the 95% attendance requirement.'];
+  const transcript='కోర్సు ఫీ యాభై వేలు అని చెప్పాను. హాస్టల్ ఉంది.';
+  const covered=alignPilotCoverage({coveredPoints:[{point:points[0],evidence:'కోర్సు ఫీ, యాభై వేలు అని చెప్పాను'}],missedPoints:[]},points,transcript);
+  assert.equal(covered.coveredPoints.length,1);
+  assert.equal(covered.missedPoints[0].point,points[1]);
+  const translated=alignPilotCoverage({coveredPoints:[{point:points[0],evidence:'The course fee is fifty thousand'}],missedPoints:[]},points,transcript);
+  assert.equal(translated.coveredPoints.length,0);
+  assert.equal(translated.missedPoints.length,2);
+});
 test('provider errors preserve recordings and distinguish quota versus credentials',()=>{
   assert.equal(providerFailure('Groq',429).statusCode,429);
   assert.equal(providerFailure('ElevenLabs',401).statusCode,502);

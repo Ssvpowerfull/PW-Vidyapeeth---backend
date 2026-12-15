@@ -81,7 +81,7 @@ export const env = {
     analyses: boundedInteger('PILOT_ANALYSIS_REQUESTS', 100, 0, 100000),
     maxRecordingSeconds: boundedInteger('PILOT_MAX_RECORDING_SECONDS', 600, 1, 1800),
     maxInputBytes: boundedInteger('PILOT_MAX_INPUT_BYTES', 65536, 4096, 240000),
-    maxOutputTokens: boundedInteger('PILOT_MAX_OUTPUT_TOKENS', 4000, 512, 16000),
+    maxOutputTokens: boundedInteger('PILOT_MAX_OUTPUT_TOKENS', 8000, 512, 16000),
   },
   deepgram: {
     apiKey: process.env.DEEPGRAM_API_KEY || '',

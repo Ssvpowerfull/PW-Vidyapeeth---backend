@@ -20,7 +20,7 @@ PILOT_AUDIO_MINUTES=300
 PILOT_ANALYSIS_REQUESTS=100
 PILOT_MAX_RECORDING_SECONDS=600
 PILOT_MAX_INPUT_BYTES=65536
-PILOT_MAX_OUTPUT_TOKENS=4000
+PILOT_MAX_OUTPUT_TOKENS=8000
 ```
 
 Only the two API keys and AI_PROVIDER=groq are required if other pilot settings are unset; the defaults above apply. GROQ_MODEL overrides legacy AI_ANALYSIS_MODEL in Groq mode. Do not put secrets in Git, Vercel client variables, screenshots or chat. Verify your account has access to both model IDs. Use project/restricted keys where possible, set your provider spending/rate controls and disable automatic recharge or overage where supported. This app quota is not a provider billing guarantee. Select a lower audio allowance if the ElevenLabs subscription has fewer minutes. Groq applies account-level token and request limits in addition to application limits. A large transcript or concurrent requests can exceed the free tier even before the app quota is used. There is no automatic paid fallback; reduce recording length for acceptance tests and retry after the provider rate limit resets.
