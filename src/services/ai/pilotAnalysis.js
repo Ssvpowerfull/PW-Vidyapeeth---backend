@@ -83,17 +83,88 @@ function spokenEvidence(transcript, evidence) {
   return quote;
 }
 
-// Account for every configured guideline exactly once. Unverified evidence is
-// not credited; extra points and overlapping covered/missed entries are ignored.
+// English point titles, with the Telugu and English words that mean the same subject.
+// A cue counts only when that word is in the transcript.
+const SUBJECTS = [
+  { when: /introduction to pw|pw vidyapeeth/i, cues: ['PhysicsWallah', 'విద్యాపీఠ'] },
+  { when: /tie-up and its objectives/i, cues: ['tie-up', 'tie up', 'టైఅప్'] },
+  { when: /importance of competitive exam preparation/i, cues: ['competitive', 'స్కాలర్షిప్', 'scholarship'] },
+  { when: /examination structure in india/i, cues: ['exam structure', 'examination structure'] },
+  { when: /national-level competitive/i, cues: ['national level', 'national-level', 'జాతీయ'] },
+  { when: /regional-level competitive/i, cues: ['regional level', 'regional-level'] },
+  { when: /state-level competitive examinations/i, cues: ['state level competitive', 'state-level competitive', 'రాష్ట్ర స్థాయి'] },
+  { when: /engineering entrance examinations/i, cues: ['IIT', 'ఐఐటీ', 'JEE'] },
+  { when: /medical entrance examinations/i, cues: ['AIIMS', 'ఎయిమ్స్'] },
+  { when: /nits, iiits, bitsat/i, cues: ['NIT', 'IIIT', 'BITSAT', 'VIT', 'Amity'] },
+  { when: /afms, jipmer/i, cues: ['AFMS', 'JIPMER', 'Osmania', 'ఉస్మానియా', 'Gandhi'] },
+  { when: /ts-eapcet/i, cues: ['EAPCET', 'EAMCET', 'ఎంసెట్'] },
+  { when: /private medical colleges/i, cues: ['private medical', 'ప్రైవేట్ మెడికల్'] },
+  { when: /engineering cracking plan/i, cues: ['engineering plan', 'ఇంజనీరింగ్ ప్లాన్'] },
+  { when: /physics, chemistry and mathematics/i, cues: ['MPC', 'PCM', 'ఎంపీసీ'] },
+  { when: /engineering examination question pattern/i, cues: ['marking scheme', 'question pattern'] },
+  { when: /184\/300/i, cues: ['184'] },
+  { when: /subject-wise engineering score/i, cues: ['engineering score'] },
+  { when: /engineering subject-wise preparation/i, cues: ['engineering strategy'] },
+  { when: /medical cracking plan/i, cues: ['medical plan', 'మెడికల్ ప్లాన్'] },
+  { when: /botany, zoology/i, cues: ['BiPC', 'బైపీసీ', 'botany', 'zoology'] },
+  { when: /medical examination question pattern/i, cues: ['720'] },
+  { when: /560\/720/i, cues: ['560'] },
+  { when: /subject-wise medical score/i, cues: ['medical score'] },
+  { when: /medical subject-wise preparation/i, cues: ['medical strategy'] },
+  { when: /plan, practice and crack/i, cues: ['practice and crack', 'క్రాక్'] },
+  { when: /consistent accuracy/i, cues: ['accuracy', 'అక్యురసీ'] },
+  { when: /95% attendance/i, cues: ['95%', '95 percent'] },
+  { when: /8 hours of college/i, cues: ['8 hours', '4 hours', '8 గంటలు', '4 గంటలు'] },
+  { when: /daily tests, part tests/i, cues: ['daily test', 'part test', 'fortnightly', 'monthly test'] },
+  { when: /error-analysis/i, cues: ['error analysis', 'error-analysis'] },
+  { when: /parent-teacher meeting|\(ptm\)/i, cues: ['PTM', 'parent-teacher', 'parent teacher'] },
+  { when: /four important conditions/i, cues: ['four conditions'] },
+  { when: /role of parents/i, cues: ['discipline', 'డిసిప్లిన్', 'క్రమశిక్షణ'] },
+  { when: /daily study and practice/i, cues: ['daily study'] },
+  { when: /regular test performance/i, cues: ['test performance'] },
+  { when: /discipline creates results/i, cues: ['creates results', 'ఫలితాలు'] },
+  { when: /admission process/i, cues: ['admission', 'అడ్మిషన్'] },
+  { when: /fee structure/i, cues: ['fee', 'ఫీజు', 'ఫీ'] },
+  { when: /batch timings/i, cues: ['batch', 'బ్యాచ్', 'టైమింగ్'] },
+  { when: /study materials/i, cues: ['study material', 'మెటీరియల్'] },
+  { when: /faculty and teaching/i, cues: ['faculty', 'ఫ్యాకల్టీ'] },
+  { when: /doubt-clearing/i, cues: ['doubt', 'డౌట్'] },
+  { when: /performance tracking/i, cues: ['performance tracking', 'పర్ఫార్మెన్స్'] },
+  { when: /attendance monitoring/i, cues: ['attendance', 'హాజరు'] },
+  { when: /refund and cancellation/i, cues: ['refund', 'cancellation', 'రీఫండ్'] },
+  { when: /hostel and transportation/i, cues: ['hostel', 'హాస్టల్', 'transport'] },
+];
+
+function quoteAround(transcript, index, length) {
+  return transcript.slice(Math.max(0, index - 24), Math.min(transcript.length, index + length + 24)).replace(/\s+/g, ' ').trim();
+}
+
+function subjectEvidence(point, transcript) {
+  const topic = SUBJECTS.find(item => item.when.test(point));
+  if (!topic || !transcript) return '';
+  const text = transcript.normalize('NFC');
+  const lower = text.toLowerCase();
+  for (const cue of topic.cues) {
+    const needle = cue.normalize('NFC');
+    const at = /[A-Za-z]/.test(needle) ? lower.indexOf(needle.toLowerCase()) : text.indexOf(needle);
+    if (at >= 0) return quoteAround(text, at, needle.length);
+  }
+  return '';
+}
+
+// Every active point is covered or missed once. A real Telugu or English quote
+// wins, including when the model said the subject was not discussed.
 export function alignPilotCoverage(analysis, requiredPoints, transcript) {
   const coveredPoints = [], missedPoints = [];
+  const covered = analysis.coveredPoints || [];
+  const missed = analysis.missedPoints || [];
   for (const point of requiredPoints) {
-    const evidence = analysis.coveredPoints.find(item => clean(item.point) === clean(point) && spokenEvidence(transcript, item.evidence));
-    const conflicting = analysis.missedPoints.some(item => clean(item.point) === clean(point));
-    if (evidence && !conflicting) coveredPoints.push({ point, evidence: evidence.evidence });
+    const reported = covered.find(item => clean(item.point) === clean(point));
+    const quote = (reported && spokenEvidence(transcript, reported.evidence)) || subjectEvidence(point, transcript);
+    if (quote) coveredPoints.push({ point, evidence: quote });
     else {
-      const reported = analysis.missedPoints.find(item => clean(item.point) === clean(point));
-      missedPoints.push({ point, lossReason: reported?.lossReason || 'Coverage could not be verified from the conversation. Review this guideline with the counsellor.' });
+      const reason = missed.find(item => clean(item.point) === clean(point));
+      missedPoints.push({ point, lossReason: reason?.lossReason || 'Coverage could not be verified from the conversation. Review this guideline with the counsellor.' });
     }
   }
   const businessLoss = requiredPoints.length

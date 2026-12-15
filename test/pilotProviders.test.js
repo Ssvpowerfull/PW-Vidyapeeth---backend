@@ -104,8 +104,20 @@ test('Telugu or English speech covers an English point only when the quote was s
   assert.equal(covered.coveredPoints.length,1);
   assert.equal(covered.missedPoints[0].point,points[1]);
   const translated=alignPilotCoverage({coveredPoints:[{point:points[0],evidence:'The course fee is fifty thousand'}],missedPoints:[]},points,transcript);
-  assert.equal(translated.coveredPoints.length,0);
-  assert.equal(translated.missedPoints.length,2);
+  assert.equal(translated.coveredPoints.length,1);
+  assert.match(translated.coveredPoints[0].evidence,/ఫీ/);
+  assert.equal(translated.coveredPoints[0].evidence.includes('fifty thousand'),false);
+  assert.equal(translated.missedPoints.length,1);
+});
+test('spoken Telugu or English covers the point even when the model says it was missed',()=>{
+  const points=['Introduction to PW Vidyapeeth.','Explain the course fee structure and payment schedule.','Explain the 95% attendance requirement.'];
+  const transcript='నేను PhysicsWallah కాలేజీ నుంచి కాల్ చేస్తున్నాను హాస్టల్ ఫీ మాత్రమే పే చేసుకుంటారు';
+  const result=alignPilotCoverage({coveredPoints:[],missedPoints:points.map(point=>({point,lossReason:'Not discussed'}))},points,transcript);
+  assert.equal(result.coveredPoints.length,2);
+  assert.match(result.coveredPoints[0].evidence,/PhysicsWallah/);
+  assert.match(result.coveredPoints[1].evidence,/ఫీ/);
+  assert.equal(result.missedPoints.length,1);
+  assert.match(result.missedPoints[0].point,/attendance/);
 });
 test('provider errors preserve recordings and distinguish quota versus credentials',()=>{
   assert.equal(providerFailure('Groq',429).statusCode,429);
