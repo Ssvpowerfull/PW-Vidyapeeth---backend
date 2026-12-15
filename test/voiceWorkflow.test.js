@@ -41,6 +41,28 @@ test('a student named in the call fills the field, and the counsellor introducti
   assert.equal(data.parentName,undefined);
   assert.equal(JSON.stringify(data).includes('మునిప్రసాద్'),false);
 });
+test('Telugu and English family words fill the same fields',()=>{
+  const telugu=extractRegistration(null,'హలో రవి వాళ్ళ పేరెంట్ మాట్లాడుతున్నారా నా పేరు లక్ష్మి నేను అతని నాన్న ఆమె 10వ తరగతి ఎంపీసీ నీట్ నా నంబర్ 9876543210 భాష తెలుగు');
+  assert.equal(telugu.studentName.value,'రవి');
+  assert.equal(telugu.parentName.value,'లక్ష్మి');
+  assert.equal(telugu.grade.value,'10th');
+  assert.equal(telugu.relation.value,'father');
+  assert.equal(telugu.targetProgram.value,'MPC, NEET');
+  assert.equal(telugu.phone.value,'9876543210');
+  assert.equal(telugu.preferredLanguage.value,'te');
+  const english=extractRegistration(null,"मेरा नाम Shweta. My name is Shilpa Agarwal and my son name is Pratham Agarwal. Talking with Ravi's parent. I am his mother. Class 10 NEET. My mobile number is 9876543210. Language is English.");
+  assert.equal(english.studentName.value,'Pratham Agarwal');
+  assert.equal(english.parentName.value,'Shilpa Agarwal');
+  assert.equal(english.relation.value,'mother');
+  assert.equal(english.grade.value,'10');
+  assert.equal(english.preferredLanguage.value,'en');
+  assert.notEqual(english.parentName.value,'Shweta');
+  assert.notEqual(english.studentName.value,'Shweta');
+  const hostel=extractRegistration(null,'హాస్టల్ వాళ్ళు ఫీ కట్టియటము కాలేజీ వాళ్ళు వేరంటే');
+  assert.equal(hostel.studentName,undefined);
+  assert.equal(hostel.parentName,undefined);
+  assert.equal(extractRegistration({studentName:{value:'మునిప్రసాద్',evidence:'నా పేరు మునిప్రసాద్'}},'నా పేరు మునిప్రసాద్ నేను PhysicsWallah').studentName,undefined);
+});
 
 test('automatic registration requires complete extracted identity and valid phone',async()=>{
   const {automaticRegistrationBody}=await import('../src/services/ai/registration.js');
